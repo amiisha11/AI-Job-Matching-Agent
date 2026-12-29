@@ -27,16 +27,16 @@ from components import (
     select_page,
 )
 from display import (
-    COUNTRY_NAMES,
     EXPERIENCE_NOT_SPECIFIED,
     INDUSTRY_NOT_SPECIFIED,
     SALARY_NOT_PROVIDED,
     WORKPLACE_NOT_SPECIFIED,
-    adzuna_attribution,
+    country_label,
     employment_label,
     experience_label,
     industry_label,
-    jooble_attribution,
+    provider_badge,
+    source_label,
     omit_repeated_jobs,
     salary_label,
     workplace_label,
@@ -1729,8 +1729,7 @@ def _render_job_detail(job: dict, match) -> None:
                 f"{score}"
                 f"{listing_notes_html(job)}"
                 f"<div class='insight-panel'>{description}</div>"
-                f"{adzuna_attribution(job)}"
-                f"{jooble_attribution(job)}"
+                f"{provider_badge(job)}"
                 f"{original_listing_link(job)}"
             ),
             unsafe_allow_html=True,
@@ -1828,7 +1827,7 @@ def _card_meta_html(job: dict) -> str:
 
 def _card_heading(job: dict) -> str:
     """Short card text. The details panel keeps the full title."""
-    badge = adzuna_attribution(job) or jooble_attribution(job)
+    badge = provider_badge(job)
     badge_html = f"<div class='discover-badge'>{badge}</div>" if badge else ""
     title = html.escape(short_text(job.get("title") or "Untitled role", 72))
     company_text = short_text(job.get("company") or "", 48)
@@ -1838,8 +1837,7 @@ def _card_heading(job: dict) -> str:
         location_text = location_text or "Location not provided"
     company = html.escape(company_text)
     location = location_text
-    country_code = str(job.get("source_country") or "").strip().casefold()
-    country = COUNTRY_NAMES.get(country_code, country_code.upper())
+    country = country_label(job.get("source_country"))
     if country and country.casefold() not in location.casefold():
         location = f"{location} · {country}" if location else country
     return (
@@ -1962,7 +1960,7 @@ def _prep_context(job: dict) -> str:
     source = str(job.get("source") or "").strip()
     source_html = ""
     if source:
-        label = {"adzuna": "Adzuna", "jooble": "Jooble"}.get(source.casefold(), source)
+        label = source_label(source)
         source_html = f"<p class='detail-line prep-source'>Source: {html.escape(label)}</p>"
     return f"<p class='match-title prep-job'>{title}</p>{place_html}{source_html}"
 
