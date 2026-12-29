@@ -60,6 +60,15 @@ COUNTRY_NAMES = {
     "nl": "Netherlands",
     "br": "Brazil",
     "za": "South Africa",
+    "xx": "Country not supplied",
+}
+GREENHOUSE_SITE = "https://www.greenhouse.com/"
+LEVER_SITE = "https://www.lever.co/"
+_SOURCE_LABELS = {
+    "adzuna": "Adzuna",
+    "jooble": "Jooble",
+    "greenhouse": "Greenhouse",
+    "lever": "Lever",
 }
 
 
@@ -82,13 +91,37 @@ def initials(name: str) -> str:
     return f"{parts[0][0]}{parts[-1][0]}".upper()
 
 
+def country_label(code, *, missing: str = "") -> str:
+    """Name a stored country code. `xx` means the provider did not supply one."""
+    token = str(code or "").strip().casefold()
+    if not token:
+        return missing
+    if token == "xx":
+        return "Country not supplied"
+    return COUNTRY_NAMES.get(token, token.upper())
+
+
+def source_label(source) -> str:
+    """Provider name for a badge or heading. An unknown source stays as stored."""
+    text = str(source or "").strip()
+    return _SOURCE_LABELS.get(text.casefold(), text)
+
+
+def _source(job) -> str:
+    if not isinstance(job, dict):
+        return ""
+    return str(job.get("source") or "").strip().casefold()
+
+
 def job_is_unmatchable(job) -> bool:
     """True when the listing was stored without enough skill requirements to score."""
     if not isinstance(job, dict):
         return False
     if job.get("is_matchable") is False or job.get("requirements_available") is False:
         return True
-    return str(job.get("matchability_status") or "").casefold() == "unmatchable"
+    if str(job.get("matchability_status") or "").casefold() == "unmatchable":
+        return True
+    return _source(job) in {"greenhouse", "lever"} and not real_skills(job)
 
 
 def rankable_matches(matches) -> list:
@@ -276,13 +309,43 @@ def _compare_url(value) -> str:
 
 def adzuna_attribution(job) -> str:
     """The Adzuna wordmark required on each displayed advert, linked to the local site."""
-    if not isinstance(job, dict) or str(job.get("source") or "").casefold() != "adzuna":
+    if _source(job) != "adzuna":
         return ""
     country = str(job.get("source_country") or "gb").strip().casefold()
     href = ADZUNA_SITES.get(country, "https://www.adzuna.co.uk/")
     safe_href = html.escape(href, quote=True)
     return (
         f"<a class='adzuna-credit' href='{safe_href}' target='_blank' rel='noopener noreferrer'>Adzuna</a>"
+    )
+
+
+def greenhouse_attribution(job) -> str:
+    """Credit Greenhouse. The company name stays on the listing, not in this badge."""
+    if _source(job) != "greenhouse":
+        return ""
+    safe_href = html.escape(GREENHOUSE_SITE, quote=True)
+    return (
+        f"<a class='adzuna-credit' href='{safe_href}' target='_blank' rel='noopener noreferrer'>Greenhouse</a>"
+    )
+
+
+def lever_attribution(job) -> str:
+    """Credit Lever. The company name stays on the listing, not in this badge."""
+    if _source(job) != "lever":
+        return ""
+    safe_href = html.escape(LEVER_SITE, quote=True)
+    return (
+        f"<a class='adzuna-credit' href='{safe_href}' target='_blank' rel='noopener noreferrer'>Lever</a>"
+    )
+
+
+def provider_badge(job) -> str:
+    """The one source badge for this listing. Manual jobs have none."""
+    return (
+        adzuna_attribution(job)
+        or jooble_attribution(job)
+        or greenhouse_attribution(job)
+        or lever_attribution(job)
     )
 
 
@@ -331,11 +394,15 @@ def experience_label(job) -> str:
 
 
 def _is_adzuna(job) -> bool:
-    return isinstance(job, dict) and str(job.get("source") or "").casefold() == "adzuna"
+    return _source(job) == "adzuna"
 
 
 def _is_jooble(job) -> bool:
-    return isinstance(job, dict) and str(job.get("source") or "").casefold() == "jooble"
+    return _source(job) == "jooble"
+
+
+def _is_board(job) -> bool:
+    return _source(job) in {"greenhouse", "lever"}
 
 
 def _posted_label(value) -> str:
@@ -411,8 +478,7 @@ def listing_notes_html(job) -> str:
     if not real_skills(job) and (job_is_unmatchable(job) or _is_adzuna(job) or _is_jooble(job)):
         lines.append(SKILLS_NOT_PROVIDED)
     if _is_jooble(job):
-        country_code = str(job.get("source_country") or "").strip().casefold()
-        country = COUNTRY_NAMES.get(country_code, country_code.upper() or "Not provided")
+        country = country_label(job.get("source_country"), missing="Not provided")
         publisher = " ".join(str(job.get("publisher") or "").split())
         lines.extend(["Source: Jooble", f"Country: {country}", f"Updated: {_posted_label(job.get('posted_at'))}"])
         if publisher:
@@ -421,8 +487,7 @@ def listing_notes_html(job) -> str:
             lines.append(salary_label(job))
         lines.append(workplace_label(job))
     elif _is_adzuna(job):
-        country_code = str(job.get("source_country") or "").strip().casefold()
-        country = COUNTRY_NAMES.get(country_code, country_code.upper() or "Not provided")
+        country = country_label(job.get("source_country"), missing="Not provided")
         lines.extend(
             [
                 "Source: Adzuna",
@@ -432,6 +497,16 @@ def listing_notes_html(job) -> str:
                 workplace_label(job),
             ]
         )
+    elif _is_board(job):
+        lines.extend(
+            [
+                f"Source: {source_label(job.get('source'))}",
+                f"Country: {country_label(job.get('source_country'), missing='Country not supplied')}",
+                f"Posted: {_posted_label(job.get('posted_at'))}",
+            ]
+        )
+        if salary_label(job) != SALARY_NOT_PROVIDED:
+            lines.append(salary_label(job))
     elif salary_label(job) != SALARY_NOT_PROVIDED:
         lines.append(salary_label(job))
     if not _is_adzuna(job) and workplace_label(job) != WORKPLACE_NOT_SPECIFIED:

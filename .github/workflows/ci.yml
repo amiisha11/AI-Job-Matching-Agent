@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+      - feature/greenhouse-lever-providers
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Dummy URL only. Importing the API requires DATABASE_URL, and create_engine
+      # does not open a connection. Port 1 refuses any accidental query.
+      DATABASE_URL: postgresql+psycopg://ci:ci@127.0.0.1:1/ci
+      APP_ENV: production
+      EMAIL_OTP_DEV_MODE: "false"
+      RUN_LIVE_GEMINI_TESTS: "0"
+      GEMINI_API_KEY: ""
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pytest==9.2.0
+
+      - name: Check whitespace
+        run: |
+          git diff --check
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git diff --check "origin/${{ github.base_ref }}...HEAD"
+          elif git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+            git diff --check HEAD^ HEAD
+          fi
+
+      - name: Run the safe test suite
+        run: python -m pytest frontend backend/tests -q --tb=short

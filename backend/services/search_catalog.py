@@ -51,5 +51,10 @@ COUNTRY_NAMES = {
 }
 DEFAULT_DISCOVERY_COUNTRIES = ("gb", "in")
 
+# Greenhouse and Lever do not supply a country. Their rows store this code.
+# It is not an Adzuna market, so it stays out of COUNTRY_NAMES.
+UNKNOWN_SOURCE_COUNTRY = "xx"
+UNKNOWN_COUNTRY_LABEL = "Country not supplied"
+
 # Listings older than this many days are flagged. They are not hidden.
 OLD_LISTING_DAYS = 30

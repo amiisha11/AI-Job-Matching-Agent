@@ -138,6 +138,111 @@ class FilterTests(unittest.TestCase):
         self.assertNotIn("relevance", [item["value"] for item in meta["sorts"]])
         self.assertEqual(meta["category_status"], "ready")
 
+    def test_unknown_board_country_is_labeled_not_shown_as_xx(self):
+        jobs = [
+            listing(source_country="gb"),
+            listing(id=2, source_country="xx"),
+            listing(id=3, source_country="us"),
+        ]
+
+        countries = build_filter_metadata(jobs)["countries"]
+
+        self.assertEqual(
+            countries,
+            [
+                {"value": "gb", "label": "United Kingdom"},
+                {"value": "in", "label": "India"},
+                {"value": "xx", "label": "Country not supplied"},
+                {"value": "us", "label": "United States"},
+            ],
+        )
+        self.assertNotIn("XX", [item["label"] for item in countries])
+
+    def test_unknown_board_country_appears_once_whatever_its_case(self):
+        jobs = [listing(source_country="xx"), listing(id=2, source_country="XX"), listing(id=3, source_country=" Xx ")]
+
+        countries = build_filter_metadata(jobs)["countries"]
+
+        self.assertEqual([item for item in countries if item["value"] == "xx"], [{"value": "xx", "label": "Country not supplied"}])
+        self.assertEqual(len(countries), 3)
+
+    def test_other_unnamed_codes_still_show_their_upper_case_code(self):
+        countries = build_filter_metadata([listing(source_country="zz")])["countries"]
+
+        self.assertIn({"value": "zz", "label": "ZZ"}, countries)
+
+    def test_no_unknown_country_option_without_board_rows(self):
+        countries = build_filter_metadata([listing(), listing(id=2, source_country=None)])["countries"]
+
+        self.assertEqual([item["value"] for item in countries], ["gb", "in"])
+
+    def test_country_filter_selects_unknown_country_rows_only_when_asked(self):
+        rows = [
+            listing(id=1, source_country="gb"),
+            listing(id=2, source_country="xx"),
+            listing(id=3, source_country="in"),
+        ]
+
+        unknown = filter_jobs(rows, search_from_params({"country": "xx"}))
+        british = filter_jobs(rows, search_from_params({"country": "gb"}))
+        everywhere = filter_jobs(rows, search_from_params({"country": "worldwide"}))
+
+        self.assertEqual([row["id"] for row in unknown], [2])
+        self.assertEqual([row["id"] for row in british], [1])
+        self.assertEqual(sorted(row["id"] for row in everywhere), [1, 2, 3])
+
+    def test_filters_endpoint_labels_stored_board_rows(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+
+        from models import Base, Job
+        from routes.jobs import read_job_filters
+
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine)
+        db = sessionmaker(bind=engine)()
+        try:
+            db.add_all(
+                [
+                    Job(title="Manual Role", company="BrightStack", location="Bengaluru", required_skills=[], min_experience=0),
+                    Job(
+                        title="Engineer",
+                        company="Acme",
+                        location="London, United Kingdom",
+                        required_skills=[],
+                        min_experience=0,
+                        source="greenhouse",
+                        source_country="xx",
+                        external_job_id="acme:1",
+                    ),
+                    Job(
+                        title="Designer",
+                        company="Beta",
+                        location="Berlin, Germany",
+                        required_skills=[],
+                        min_experience=0,
+                        source="lever",
+                        source_country="xx",
+                        external_job_id="beta:1",
+                    ),
+                ]
+            )
+            db.commit()
+
+            countries = read_job_filters(db=db)["countries"]
+        finally:
+            db.close()
+            engine.dispose()
+
+        self.assertEqual(
+            countries,
+            [
+                {"value": "gb", "label": "United Kingdom"},
+                {"value": "in", "label": "India"},
+                {"value": "xx", "label": "Country not supplied"},
+            ],
+        )
+
     def test_category_catalogue_is_cached_per_country_and_hides_secrets(self):
         clear_category_cache()
 

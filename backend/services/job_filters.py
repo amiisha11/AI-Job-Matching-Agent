@@ -7,7 +7,12 @@ Titles are not used to guess an industry, a workplace, or an internship.
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from services.search_catalog import COUNTRY_NAMES, DEFAULT_DISCOVERY_COUNTRIES
+from services.search_catalog import (
+    COUNTRY_NAMES,
+    DEFAULT_DISCOVERY_COUNTRIES,
+    UNKNOWN_COUNTRY_LABEL,
+    UNKNOWN_SOURCE_COUNTRY,
+)
 
 
 EXPERIENCE_OPTIONS = (
@@ -174,7 +179,14 @@ def _country_options(jobs) -> list[dict]:
         code = _country(job)
         if code and code not in codes:
             codes.append(code)
-    return [{"value": code, "label": COUNTRY_NAMES.get(code, code.upper())} for code in codes]
+    return [{"value": code, "label": _country_label(code)} for code in codes]
+
+
+def _country_label(code: str) -> str:
+    """Name one stored country code. `xx` means the provider did not supply one."""
+    if code == UNKNOWN_SOURCE_COUNTRY:
+        return UNKNOWN_COUNTRY_LABEL
+    return COUNTRY_NAMES.get(code, code.upper())
 
 
 def _present_workplaces(jobs) -> list[str]:

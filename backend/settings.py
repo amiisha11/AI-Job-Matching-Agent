@@ -4,6 +4,8 @@ DATABASE_URL stays in .env. This module reads it and never writes it back.
 """
 
 import os
+import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -18,6 +20,17 @@ DEFAULT_SKILL_SIMILARITY_THRESHOLD = 0.75
 _PLACEHOLDER_GEMINI_KEY = "your_gemini_api_key_here"
 _PLACEHOLDER_ADZUNA_APP_ID = "your_adzuna_app_id_here"
 _PLACEHOLDER_ADZUNA_APP_KEY = "your_adzuna_app_key_here"
+_PLACEHOLDER_GREENHOUSE_BOARDS = "your_greenhouse_boards_here"
+_PLACEHOLDER_LEVER_SITES = "your_lever_sites_here"
+_BOARD_TOKEN = re.compile(r"[A-Za-z0-9_-]+")
+
+
+@dataclass(frozen=True)
+class BoardTarget:
+    """One public board. The token is not a secret. The display name is optional."""
+
+    token: str
+    display_name: str | None
 
 
 def get_database_url() -> str:
@@ -60,6 +73,26 @@ def get_adzuna_app_key() -> str:
     return _configured_secret("ADZUNA_APP_KEY", _PLACEHOLDER_ADZUNA_APP_KEY)
 
 
+def get_greenhouse_boards() -> tuple[BoardTarget, ...]:
+    """Return the public Greenhouse boards allowed for import. A placeholder imports nothing."""
+    return _parse_board_allowlist("GREENHOUSE_BOARDS", _PLACEHOLDER_GREENHOUSE_BOARDS)[0]
+
+
+def greenhouse_board_warnings() -> tuple[str, ...]:
+    """Return ignored Greenhouse allowlist entries. Empty configuration stays quiet."""
+    return _parse_board_allowlist("GREENHOUSE_BOARDS", _PLACEHOLDER_GREENHOUSE_BOARDS)[1]
+
+
+def get_lever_sites() -> tuple[BoardTarget, ...]:
+    """Return the public Lever sites allowed for import. A placeholder imports nothing."""
+    return _parse_board_allowlist("LEVER_SITES", _PLACEHOLDER_LEVER_SITES)[0]
+
+
+def lever_site_warnings() -> tuple[str, ...]:
+    """Return ignored Lever allowlist entries. Empty configuration stays quiet."""
+    return _parse_board_allowlist("LEVER_SITES", _PLACEHOLDER_LEVER_SITES)[1]
+
+
 def get_jooble_api_key(country: str) -> str:
     """Return the Jooble key for one country. Callers must not print it."""
     code = str(country or "").strip().casefold()
@@ -68,6 +101,50 @@ def get_jooble_api_key(country: str) -> str:
     if code in {"gb", "uk"}:
         return _configured_secret("JOOBLE_UK_API_KEY", "your_jooble_uk_api_key_here")
     return ""
+
+
+def _parse_board_allowlist(name: str, placeholder: str) -> tuple[tuple[BoardTarget, ...], tuple[str, ...]]:
+    """Parse `token` or `token=Display Name` entries. Only valid tokens are returned."""
+    kind = "Greenhouse board" if name == "GREENHOUSE_BOARDS" else "Lever site"
+    raw_value = os.getenv(name, "").strip()
+    if not raw_value:
+        return (), ()
+    if raw_value == placeholder:
+        return (), (f"Ignored placeholder {kind} configuration.",)
+    boards: list[BoardTarget] = []
+    warnings: list[str] = []
+    seen: set[str] = set()
+    for piece in raw_value.split(","):
+        piece = piece.strip()
+        if not piece:
+            warnings.append(f"Ignored a blank {kind} entry.")
+            continue
+        token, _, display_name = piece.partition("=")
+        token = token.strip()
+        display_name = " ".join(display_name.split())
+        if not token:
+            warnings.append(f"Ignored a blank {kind} entry.")
+            continue
+        if token == placeholder:
+            warnings.append(f"Ignored placeholder {kind} entry.")
+            continue
+        if _BOARD_TOKEN.fullmatch(token) is None:
+            warnings.append(f"Ignored invalid {kind} '{_warning_token(token)}'.")
+            continue
+        if token in seen:
+            warnings.append(f"Ignored duplicate {kind} '{token}'.")
+            continue
+        seen.add(token)
+        boards.append(BoardTarget(token, display_name or None))
+    return tuple(boards), tuple(warnings)
+
+
+def _warning_token(token: str) -> str:
+    """Keep one ignored token readable without printing a long configuration value."""
+    cleaned = " ".join(token.split())
+    if len(cleaned) > 80:
+        return cleaned[:80]
+    return cleaned
 
 
 def _configured_secret(name: str, placeholder: str) -> str:

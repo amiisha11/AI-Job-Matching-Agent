@@ -1,13 +1,22 @@
-"""Live embedding check. Synthetic skill strings only; no database access."""
+"""Live embedding check. Synthetic skill strings only; no database access.
+
+Opt-in only: this calls the real Gemini API with GEMINI_API_KEY. It is
+skipped unless RUN_LIVE_GEMINI_TESTS=1 is set in the shell.
+"""
 
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from google import genai
+
+from live_gemini import LIVE_GEMINI_SKIP_REASON, live_gemini_enabled
 
 from services.ai_service import EMBEDDING_DIMENSIONS, embed_skill_strings
 from services.matching import cosine_similarity, score_with_skill_vectors
@@ -50,6 +59,8 @@ def listing(required_skills):
     return SimpleNamespace(required_skills=required_skills, title="Example", location="Nowhere")
 
 
+@pytest.mark.live_gemini
+@unittest.skipUnless(live_gemini_enabled(), LIVE_GEMINI_SKIP_REASON)
 class LiveEmbeddingTests(unittest.TestCase):
     def test_live_embeddings_score_related_and_unrelated_skills(self):
         api_key = get_gemini_api_key()

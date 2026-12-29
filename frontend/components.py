@@ -7,20 +7,19 @@ import streamlit as st
 from auth_session import APP_PAGES, PUBLIC_PAGES, logout
 from display import (
     match_quality,
-    COUNTRY_NAMES,
     EXPERIENCE_NOT_SPECIFIED,
     INDUSTRY_NOT_SPECIFIED,
     SALARY_NOT_PROVIDED,
     SCORE_UNAVAILABLE,
     SCORE_UNAVAILABLE_REASON,
     WORKPLACE_NOT_SPECIFIED,
-    adzuna_attribution,
+    country_label,
     employment_label,
     experience_label,
     industry_label,
     job_is_unmatchable,
-    jooble_attribution,
     original_listing_link,
+    provider_badge,
     salary_label,
     save_job,
     short_text,
@@ -267,12 +266,11 @@ def semantic_chips(items: list[dict]) -> None:
 def _match_facts(job: dict) -> str:
     """List only job facts the payload actually includes."""
     lines = []
-    country_code = str(job.get("source_country") or "").strip().casefold()
-    if country_code:
-        country = COUNTRY_NAMES.get(country_code, country_code.upper())
+    country = country_label(job.get("source_country"))
+    if country:
         lines.append(f"Country: {country}")
     source = " ".join(str(job.get("source") or "").split())
-    if source and source.casefold() not in {"adzuna", "jooble"}:
+    if source and source.casefold() not in {"adzuna", "jooble", "greenhouse", "lever"}:
         lines.append(f"Source: {source}")
     industry = industry_label(job)
     if industry != INDUSTRY_NOT_SPECIFIED:
@@ -347,7 +345,7 @@ def render_match_card(match: dict) -> None:
                 ),
                 unsafe_allow_html=True,
             )
-            credit = adzuna_attribution(job) + jooble_attribution(job) + original_listing_link(job)
+            credit = provider_badge(job) + original_listing_link(job)
             if credit:
                 st.markdown(f"<div class='discover-sources'>{credit}</div>", unsafe_allow_html=True)
             if snippet:
@@ -455,8 +453,7 @@ def _render_match_actions(job: dict) -> None:
 def _saved_place(job: dict) -> str:
     """Location and country when the saved listing actually includes them."""
     location = " ".join(str(job.get("location") or "").split())
-    country_code = str(job.get("source_country") or "").strip().casefold()
-    country = COUNTRY_NAMES.get(country_code, country_code.upper())
+    country = country_label(job.get("source_country"))
     if country and country.casefold() not in location.casefold():
         location = f"{location} · {country}" if location else country
     return html.escape(location)
@@ -511,7 +508,7 @@ def render_saved_card(item: dict, match=None, on_open=None, on_match=None) -> No
     title = html.escape(job.get("title") or "Untitled role")
     company = html.escape(" ".join(str(job.get("company") or "").split()))
     location = _saved_place(job)
-    badge = adzuna_attribution(job) or jooble_attribution(job)
+    badge = provider_badge(job)
     badge_html = f"<div class='discover-badge'>{badge}</div>" if badge else ""
     company_html = f"<p class='match-company'>{company}</p>" if company else ""
     location_html = f"<p class='match-location'>{location}</p>" if location else ""

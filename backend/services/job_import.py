@@ -34,6 +34,7 @@ class NormalizedListing:
     description: str | None
     source_url: str | None
     posted_at: datetime | None
+    description_is_snippet: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,16 @@ class ImportSummary:
     wrote: bool
     error_message: str | None
     jobs: tuple[NormalizedListing, ...]
+
+
+@dataclass(frozen=True)
+class BatchSummary:
+    """One provider batch. `wrote` is true only after job rows are committed."""
+
+    inserted: int
+    updated: int
+    wrote: bool
+    error_message: str | None
 
 
 @dataclass(frozen=True)
@@ -355,13 +366,16 @@ def _from_discovered(job: DiscoveredJob) -> NormalizedListing:
 
 
 def _existing_external(session: Session, ready: list[NormalizedListing]) -> dict[tuple[str, str, str], Job]:
-    """Find Adzuna rows only. A manual job has no source, so it cannot match."""
+    """Find rows for the sources in this batch. A manual job has no source, so it cannot match."""
     if not ready:
         return {}
-    identifiers = [item.external_job_id for item in ready]
+    sources = sorted({item.source for item in ready if item.source})
+    identifiers = [item.external_job_id for item in ready if item.external_job_id]
+    if not sources or not identifiers:
+        return {}
     rows = session.scalars(
         select(Job).where(
-            Job.source == PROVIDER,
+            Job.source.in_(sources),
             Job.external_job_id.in_(identifiers),
         )
     )
@@ -501,8 +515,15 @@ def _update_job(job: Job, item: NormalizedListing, seen_at: datetime) -> None:
 
 
 def _unmatchable_fields(item: NormalizedListing) -> dict:
-    """External listings stay unscored until the provider supplies skill requirements."""
-    snippet = bool(item.description)
+    """External listings stay unscored until the provider supplies skill requirements.
+
+    Adzuna text is a snippet when any description is present. A caller that
+    already knows the text is complete passes description_is_snippet=False.
+    """
+    if item.description_is_snippet is None:
+        snippet = bool(item.description)
+    else:
+        snippet = item.description_is_snippet
     return {
         "is_matchable": False,
         "matchability_status": "unmatchable",
@@ -512,10 +533,178 @@ def _unmatchable_fields(item: NormalizedListing) -> dict:
     }
 
 
+def save_listing_batch(
+    listings: list[NormalizedListing],
+    *,
+    session: Session | None,
+    commit: bool,
+    provider: str,
+    country: str,
+    query: str,
+    fetched: int,
+    skipped: int,
+    now=None,
+    failure_message: str = _SAFE_FAILURE,
+    reset_unverified: bool = False,
+) -> BatchSummary:
+    """Insert or update one provider batch. Other sources are not selected.
+
+    Dry-run classifies rows and rolls back. A dry-run lookup failure rolls
+    back and returns the safe failure message without writing an error log.
+    A write failure rolls this batch back and stores an error log only. Jobs
+    missing from `listings` are left unchanged, including their active flag.
+    """
+    if commit and session is None:
+        raise RuntimeError("Commit mode needs a database session.")
+    started = _now(now)
+    if session is None:
+        return BatchSummary(inserted=0, updated=0, wrote=False, error_message=None)
+    if not commit:
+        try:
+            known = _existing_external(session, listings)
+        except KeyboardInterrupt:
+            session.rollback()
+            raise
+        except Exception:
+            session.rollback()
+            return BatchSummary(inserted=0, updated=0, wrote=False, error_message=failure_message)
+        inserted, updated = _count_changes(listings, known)
+        session.rollback()
+        return BatchSummary(inserted=inserted, updated=updated, wrote=False, error_message=None)
+    inserted = 0
+    updated = 0
+    try:
+        known = _existing_external(session, listings)
+        for item in listings:
+            identity = (item.source, item.source_country, item.external_job_id)
+            current = known.get(identity)
+            if current is None:
+                inserted += 1
+                row = _new_job(item, started)
+                if reset_unverified:
+                    _clear_unverified(row)
+                session.add(row)
+            else:
+                updated += 1
+                _update_job(current, item, started)
+                if reset_unverified:
+                    _clear_unverified(current)
+        _add_log(
+            session,
+            country=country,
+            query=query,
+            started=started,
+            completed=_now(now),
+            fetched=fetched,
+            inserted=inserted,
+            updated=updated,
+            skipped=skipped,
+            status="success",
+            error_message=None,
+            provider=provider,
+        )
+        session.commit()
+    except KeyboardInterrupt:
+        session.rollback()
+        raise
+    except Exception:
+        session.rollback()
+        _record_batch_error(
+            session,
+            provider,
+            country,
+            query,
+            started,
+            now,
+            failure_message,
+            fetched=fetched,
+        )
+        return BatchSummary(inserted=0, updated=0, wrote=False, error_message=failure_message)
+    return BatchSummary(
+        inserted=inserted,
+        updated=updated,
+        wrote=inserted + updated > 0,
+        error_message=None,
+    )
+
+
+def record_provider_failure(
+    session: Session | None,
+    *,
+    commit: bool,
+    provider: str,
+    country: str,
+    query: str,
+    message: str,
+    now=None,
+) -> None:
+    """Store one failed attempt. Job rows are rolled back before the log is written."""
+    if session is None:
+        return
+    session.rollback()
+    if not commit:
+        return
+    started = _now(now)
+    _record_batch_error(session, provider, country, query, started, now, message)
+
+
+def _count_changes(listings: list[NormalizedListing], known: dict[tuple[str, str, str], Job]) -> tuple[int, int]:
+    inserted = 0
+    updated = 0
+    for item in listings:
+        identity = (item.source, item.source_country, item.external_job_id)
+        if identity in known:
+            updated += 1
+        else:
+            inserted += 1
+    return inserted, updated
+
+
+def _clear_unverified(job: Job) -> None:
+    """Keep an imported board row unscored. Zero experience is only the column default."""
+    job.required_skills = []
+    job.min_experience = 0
+    job.category_label = None
+    job.category_tag = None
+    job.is_matchable = False
+    job.requirements_available = False
+    job.description_is_snippet = False
+
+
+def _record_batch_error(
+    session,
+    provider: str,
+    country: str,
+    query: str,
+    started,
+    now,
+    message: str,
+    fetched: int = 0,
+) -> None:
+    try:
+        _add_log(
+            session,
+            country=country,
+            query=query,
+            started=started,
+            completed=_now(now),
+            fetched=fetched,
+            inserted=0,
+            updated=0,
+            skipped=0,
+            status="error",
+            error_message=message,
+            provider=provider,
+        )
+        session.commit()
+    except Exception:
+        session.rollback()
+
+
 def _add_log(session: Session, **values) -> None:
     session.add(
         JobSyncLog(
-            provider=PROVIDER,
+            provider=values.get("provider") or PROVIDER,
             country=_clip(values["country"], 2),
             search_query=_clip(values["query"], 200),
             started_at=values["started"],

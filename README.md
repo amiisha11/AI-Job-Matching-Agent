@@ -55,7 +55,7 @@ My Profile edits one saved record: name, education, optional degree and institut
 
 Discover searches the stored catalogue and, for India or the United Kingdom, can also run a live Jooble search.
 
-Stored Adzuna listings stay in PostgreSQL. They can be filtered, scored when they have skill requirements, saved, and given a preparation plan. Jooble results are returned for the current search. They are not inserted into `jobs`, and the save endpoint only accepts a stored job id.
+Stored Adzuna, Greenhouse, and Lever listings stay in PostgreSQL. They can be filtered, scored when they have skill requirements, saved, and given a preparation plan. Jooble results are returned for the current search. They are not inserted into `jobs`, and the save endpoint only accepts a stored job id.
 
 Filters use the values a listing actually has. A missing salary, workplace, employment type, or category stays blank.
 
@@ -182,6 +182,60 @@ Live search uses a separate key and endpoint for each country: `https://in.joobl
 
 Jooble rows can include salary, currency, and employment type when Jooble sends them. They have no stored category. They cannot be saved and they do not open a preparation plan.
 
+### Greenhouse and Lever
+
+Public Greenhouse job boards and public Lever job sites can be imported into the stored catalogue. Only the boards you list are fetched. Board names are public, so they are configuration, not secrets.
+
+**Configure the boards.** Set these in `.env` locally, or as environment variables on Render:
+
+| Variable | Format | Example |
+| --- | --- | --- |
+| `GREENHOUSE_BOARDS` | Comma-separated Greenhouse board tokens. Each entry is `token` or `token=Display Name`. | `acmecorp,examplelabs=Example Labs` |
+| `LEVER_SITES` | Comma-separated Lever site names. Each entry is `site` or `site=Display Name`. | `examplecorp=Example Corp,samplestudio` |
+
+- A Greenhouse token is the last part of a board address such as `https://boards.greenhouse.io/acmecorp` or `https://job-boards.greenhouse.io/acmecorp`.
+- A Lever site name is the last part of `https://jobs.lever.co/examplecorp`. Only sites served from `api.lever.co` are supported. Lever's EU-hosted sites are not.
+- A token or site name may contain only letters, digits, `-`, and `_`.
+- The display name is optional. For Greenhouse it replaces the company name the board reports. Lever's postings do not include an employer name, so a Lever site without a display name shows the site name as the company.
+- An empty value, or the placeholder from `.env.example`, imports nothing. Blank, invalid, duplicate, and placeholder entries are skipped, and the command prints a warning for each.
+
+**Run the import** from the project root. You must choose `--dry-run` or `--commit`. Commit is never the default.
+
+Preview every configured board:
+
+```powershell
+.\.venv\Scripts\python.exe backend\import_boards.py --dry-run
+```
+
+Write the same boards to the database:
+
+```powershell
+.\.venv\Scripts\python.exe backend\import_boards.py --commit
+```
+
+Retry one configured board. `--provider` (`greenhouse` or `lever`) and `--board` must be given together, and the board must already be in the configured list:
+
+```powershell
+.\.venv\Scripts\python.exe backend\import_boards.py --commit --provider lever --board examplecorp
+```
+
+- **Dry run.** `--dry-run` fetches the boards and reads `jobs` to count which listings would be inserted or updated. It then rolls back. It writes nothing: no job rows and no `job_sync_logs` rows. It still needs `DATABASE_URL`, because it reads the existing rows.
+- **Per-board limit.** `--limit` sets how many listings are kept from each board. It must be a whole number from 1 to 200, and the default is 200. Listings past the limit are counted as skipped.
+- **Left-out listings.** A listing without an id, title, location, `http(s)` link, description, or date is dropped while the response is read, so it is not in the fetched count. A listing that repeats an id from the same board, or whose stored id would be longer than 80 characters, is counted as skipped.
+- **Failures.** Each board is fetched and written in its own transaction, with a 1-second pause between boards. If one board fails, its changes are rolled back and the remaining boards still run. Boards that already committed are kept. With `--commit`, a failed board also writes an error row to `job_sync_logs`. Error messages never include response bodies or database URLs.
+- **Summary.** The command prints the status, mode, and `Database writes: none`, `partial`, or `yes`, then fetched, inserted, updated, skipped, and failed counts for each board. It exits with 0 when every board succeeded, 1 when any board failed, and 130 when it was interrupted with Ctrl+C.
+
+Nothing runs this import on a schedule. It runs only when you run the command. Run `--dry-run` first whenever you change the board list.
+
+**What is stored.**
+
+- Rows are keyed by source and `board:id`, so running the import again updates the same rows. Listings that disappear from a board in a later run stay active.
+- The description is the full text with HTML removed, so it is not marked as a snippet. For Lever this is the posting's main description. Lever's separate list sections, such as requirements, are not stored.
+- The posted date is Greenhouse's last-updated time, or Lever's creation time.
+- Neither provider supplies a country, and it is not guessed from the location. These rows store `xx`, which the app shows as **Country not supplied**.
+
+**Matching.** Greenhouse and Lever do not supply verified skill requirements. Imported rows are stored with no required skills and are marked as not matchable. They appear in Discover with a Greenhouse or Lever badge and a link to the original listing, and they can be saved. They get no match score, and they are left out of ranked Match Insights results. Salary, workplace, employment type, and experience are not inferred.
+
 ## Database
 
 | Table | Purpose |
@@ -196,7 +250,7 @@ Jooble rows can include salary, currency, and employment type when Jooble sends 
 | `otp_guards` | Failed OTP attempts and lockout |
 | `preparation_plans` | Notes and next action for one candidate and one job |
 | `preparation_tasks` | Checklist rows on a plan |
-| `job_sync_logs` | One Adzuna import attempt, without credentials |
+| `job_sync_logs` | One Adzuna, Greenhouse, or Lever import attempt, without credentials |
 | `provider_categories` | Category catalogue used by import |
 
 `claim_tokens` and `claim_guards` remain from an older claim-code flow. Account setup does not accept those codes.
@@ -265,6 +319,8 @@ Open [http://127.0.0.1:8501](http://127.0.0.1:8501).
 | `ADZUNA_APP_KEY` | Adzuna application key. |
 | `JOOBLE_IN_API_KEY` | Jooble key for India. |
 | `JOOBLE_UK_API_KEY` | Jooble key for the United Kingdom. |
+| `GREENHOUSE_BOARDS` | Public Greenhouse board tokens to import, as `token` or `token=Display Name`, comma-separated. Not a secret. Blank imports nothing. |
+| `LEVER_SITES` | Public Lever site names to import, as `site` or `site=Display Name`, comma-separated. Not a secret. Blank imports nothing. |
 | `CORS_ORIGINS` | Comma-separated browser origins. Blank allows the local Streamlit origins. |
 | `APP_ENV` | `production` or `development`. Blank means production. |
 | `EMAIL_OTP_DEV_MODE` | With `APP_ENV=development`, the API may return a code instead of emailing it. Ignored in production. |
@@ -327,12 +383,20 @@ Supabase PostgreSQL is reached only through `DATABASE_URL` on the API. The Strea
 From the project root:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest frontend backend/tests -q --tb=line --ignore=backend/tests/test_live_embeddings.py
+.\.venv\Scripts\python.exe -m pytest frontend backend/tests -q --tb=line
 ```
 
-`backend/tests/test_live_embeddings.py` calls the live Gemini embedding API. It is left out of the standard run so the suite does not need a key or a network call. Run that file on its own when you intend to use the live key.
+The standard run needs no Gemini key and makes no Gemini calls. Any backend test that tries to create a real Gemini client fails.
 
-The UI work in this repository was last verified with **247 passing tests** on the command above. Later edits can change that count.
+`backend/tests/test_live_embeddings.py` calls the live Gemini embedding API with `GEMINI_API_KEY`. It is marked `live_gemini` and is skipped unless you opt in for the current shell:
+
+```powershell
+$env:RUN_LIVE_GEMINI_TESTS = "1"
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_live_embeddings.py -q -rs
+Remove-Item Env:RUN_LIVE_GEMINI_TESTS
+```
+
+The UI work in this repository was last verified with **326 tests passed in 81 seconds** on the command above. Later edits can change that count.
 
 ## Security and privacy
 
@@ -347,7 +411,8 @@ The UI work in this repository was last verified with **247 passing tests** on t
 
 - A listing without structured skill requirements can appear in Discover and still have no match score.
 - Jooble results last for the search. They are not a permanent catalogue, and they cannot be saved.
-- Adzuna imports run from commands. There is no scheduled sync.
+- Adzuna, Greenhouse, and Lever imports run from commands. There is no scheduled sync.
+- Greenhouse and Lever listings stay active after they disappear from a board.
 - Scores depend on the skill lists the provider supplied and on the skills the candidate saved.
 - Salary, employment type, and workplace are omitted when the provider did not supply them. Those facts are not columns on the stored `jobs` table.
 - Resume health and resume-to-job coverage are guidance. They do not predict ATS results or hiring decisions.
@@ -359,7 +424,7 @@ The UI work in this repository was last verified with **247 passing tests** on t
 
 These are not implemented:
 
-- Greenhouse or Lever as additional sources.
+- Marking Greenhouse and Lever listings inactive when they disappear from a board.
 - Scheduled catalogue sync.
 - Richer skill extraction from descriptions that have no structured requirements.
 - Deeper preparation tracking, such as dates or priorities, if the API grows those fields.
